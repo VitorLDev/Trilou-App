@@ -318,7 +318,9 @@ function TripFlow() {
                 <View style={[styles.statusCard, { backgroundColor: colors.surface }]}>
                   <View style={[styles.statusMarker, { backgroundColor: colors.accent }]} />
                   <Text style={[styles.statusLabel, { color: colors.accent }]}>PRÓXIMA</Text>
-                  <Text style={[styles.statusValue, { color: colors.ink }]}>{stationName(stations, tripState.nextStationId)}</Text>
+                  <Text style={[styles.statusValue, { color: colors.ink }]}>
+                    {tripState.destinationReached ? 'Destino alcançado' : stationName(stations, tripState.nextStationId)}
+                  </Text>
                 </View>
                 <View style={[styles.statusCard, { backgroundColor: colors.surface }]}>
                   <View style={[styles.statusMarker, { backgroundColor: colors.accent }]} />
@@ -330,8 +332,12 @@ function TripFlow() {
 
             {tripState?.alertSent && (
               <View style={[styles.alertCard, { backgroundColor: colors.warning }]}>
-                <Text style={[styles.alertTitle, { color: colors.warningInk }]}>Prepare-se para desembarcar</Text>
-                <Text style={[styles.alertText, { color: colors.warningInk }]}>A próxima estação é o seu destino.</Text>
+                <Text style={[styles.alertTitle, { color: colors.warningInk }]}>
+                  {tripState.destinationReached ? 'Você chegou ao destino' : 'Prepare-se para desembarcar'}
+                </Text>
+                <Text style={[styles.alertText, { color: colors.warningInk }]}>
+                  {tripState.destinationReached ? 'Viagem concluída.' : 'A próxima estação é o seu destino.'}
+                </Text>
               </View>
             )}
 
@@ -349,8 +355,20 @@ function TripFlow() {
                 </Pressable>
               </View>
               <View style={styles.actionRow}>
-                <Pressable accessibilityRole="button" style={[styles.primaryButton, styles.actionButton, { backgroundColor: colors.accent }]} onPress={startSimulation}>
-                  <Text style={[styles.primaryButtonText, { color: colors.mode === 'dark' ? '#07120F' : '#FFFFFF' }]}>Avançar estação</Text>
+                <Pressable
+                  accessibilityRole="button"
+                  disabled={tripState?.destinationReached}
+                  style={[
+                    styles.primaryButton,
+                    styles.actionButton,
+                    { backgroundColor: colors.accent },
+                    tripState?.destinationReached && styles.disabledButton,
+                  ]}
+                  onPress={startSimulation}
+                >
+                  <Text style={[styles.primaryButtonText, { color: colors.mode === 'dark' ? '#07120F' : '#FFFFFF' }]}>
+                    {tripState?.destinationReached ? 'Destino alcançado' : 'Avançar estação'}
+                  </Text>
                 </Pressable>
                 <Pressable accessibilityRole="button" style={[styles.secondaryButton, styles.actionButton, { borderColor: colors.accent }]} onPress={resetSimulation}>
                   <Text style={[styles.secondaryButtonText, { color: colors.accent }]}>Reiniciar</Text>
@@ -379,54 +397,6 @@ function ThemeToggle({ themeMode, onToggle }: { themeMode: ThemeMode; onToggle: 
     >
       <Text style={[styles.themeToggleText, { color: colors.ink }]}>
         {themeMode === 'dark' ? '☾ escuro' : '☼ claro'}
-      </Text>
-    </Pressable>
-  );
-}
-
-function QuickCard({ label, value, hint }: { label: string; value: string; hint: string }) {
-  return (
-    <View style={styles.quickCard}>
-      <Text style={styles.quickLabel}>{label}</Text>
-      <Text style={styles.quickValue}>{value}</Text>
-      <Text style={styles.quickHint}>{hint}</Text>
-    </View>
-  );
-}
-
-function Step({ number, title }: { number: string; title: string }) {
-  return (
-    <View style={styles.step}>
-      <View style={styles.stepNumber}><Text style={styles.stepNumberText}>{number}</Text></View>
-      <Text style={styles.stepTitle}>{title}</Text>
-    </View>
-  );
-}
-
-function StatusTile({ label, value, accent }: { label: string; value: string; accent?: string }) {
-  const colors = palettes.dark;
-  return (
-    <View style={[styles.statusCard, { backgroundColor: colors.surface }]}>
-      <View style={[styles.statusMarker, { backgroundColor: accent ?? colors.accent }]} />
-      <Text style={[styles.statusLabel, { color: colors.accent }]}>{label}</Text>
-      <Text style={[styles.statusValue, { color: colors.ink }]}>{value}</Text>
-    </View>
-  );
-}
-
-function DirectionButton({ label, active, onPress }: { label: string; active: boolean; onPress: () => void }) {
-  const colors = palettes.dark;
-  return (
-    <Pressable
-      accessibilityRole="button"
-      onPress={onPress}
-      style={[
-        styles.directionButton,
-        { backgroundColor: active ? colors.accentSoft : colors.surface, borderColor: active ? colors.accent : colors.border },
-      ]}
-    >
-      <Text style={[styles.directionButtonText, { color: active ? colors.accent : colors.muted }]}>
-        {label}
       </Text>
     </Pressable>
   );
@@ -500,6 +470,7 @@ const styles = StyleSheet.create({
   primaryButton: {
     minHeight: 58, marginTop: 22, alignItems: 'center', justifyContent: 'center', borderRadius: 18,
   },
+  disabledButton: { opacity: 0.6 },
   primaryButtonText: { fontSize: 17, fontWeight: '800' },
 
   quickRow: { flexDirection: 'row', gap: 12, marginTop: 14 },

@@ -54,7 +54,7 @@ export class StationMatcher {
       return this.undefinedState();
     }
 
-    const ordered = [...stations].sort((a, b) => a.stationId - b.stationId);
+    const ordered = [...stations];
     const ranked = ordered
       .map((station) => ({ station, distance: distanceInKm(location, station) }))
       .sort((a, b) => a.distance - b.distance);
