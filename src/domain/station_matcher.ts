@@ -6,6 +6,11 @@ interface Point {
   longitude: number;
 }
 
+interface Coordinate {
+  latitude: number;
+  longitude: number;
+}
+
 export interface StationMatcherOptions {
   confirmedDistanceLimit: number;
   estimatedDistanceLimit: number;
@@ -20,7 +25,7 @@ const defaultOptions: StationMatcherOptions = {
   temporaryStepLimit: 2,
 };
 
-export function distanceInKm(a: Point, b: Point): number {
+export function distanceInKm(a: Coordinate, b: Coordinate): number {
   const earthRadius = 6371;
   const dLat = ((b.latitude - a.latitude) * Math.PI) / 180;
   const dLon = ((b.longitude - a.longitude) * Math.PI) / 180;
@@ -45,7 +50,7 @@ export class StationMatcher {
   }
 
   observe(
-    location: Point,
+    location: Coordinate,
     stations: Point[],
     destinationStationId: number,
     accuracyKm?: number,
@@ -57,11 +62,23 @@ export class StationMatcher {
     const ordered = [...stations];
     const ranked = ordered
       .map((station) => ({ station, distance: distanceInKm(location, station) }))
+      .filter(
+        ({ station, distance }) =>
+          station.stationId !== destinationStationId ||
+          distance <= this.options.confirmedDistanceLimit,
+      )
       .sort((a, b) => a.distance - b.distance);
 
     const closest = ranked[0];
+    if (!closest) {
+      return this.undefinedState();
+    }
+
     const locationLimit = accuracyKm
-      ? Math.max(this.options.confirmedDistanceLimit, accuracyKm * 0.8)
+      ? Math.min(
+          this.options.confirmedDistanceLimit,
+          Math.max(0.1, accuracyKm * 0.8),
+        )
       : this.options.confirmedDistanceLimit;
 
     const locationState =
@@ -94,6 +111,9 @@ export class StationMatcher {
     const destinationIndex = ordered.findIndex(
       (station) => station.stationId === destinationStationId,
     );
+    const destinationDistance = destinationIndex < 0
+      ? Number.POSITIVE_INFINITY
+      : distanceInKm(location, ordered[destinationIndex]);
 
     if (currentIndex < 0 || destinationIndex < 0) {
       return this.undefinedState();
@@ -107,7 +127,9 @@ export class StationMatcher {
       locationState,
       confidence: this.calculateConfidence(closest.distance, locationState, ordered.length),
       remainingStations: Math.max(0, destinationIndex - currentIndex),
-      destinationReached: this.currentStationId === destinationStationId,
+      destinationReached:
+        this.currentStationId === destinationStationId &&
+        destinationDistance <= this.options.confirmedDistanceLimit,
     };
   }
 
