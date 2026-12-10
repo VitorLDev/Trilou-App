@@ -1,6 +1,7 @@
 import { StatusBar } from 'expo-status-bar';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Image,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -19,11 +20,10 @@ import {
 import { readStoredThemeMode, storeThemeMode } from '@/infrastructure/storage/theme_storage';
 import { palettes, type ThemeMode } from '@/theme/theme';
 import type { LineStation, MatchedTripState, TransitLine } from '@/domain/types';
-import {
-  TripSimulator,
-  type SimulationScenario,
-  type TripSimulatorState,
-} from '@/application/trip_simulator';
+import { LOCATION_MODE } from '@/application/location/location_config';
+import type { LocationPosition, LocationProvider } from '@/application/location/location_provider';
+import { StationLocatorService, type TripTrackingState } from '@/application/station_locator_service';
+import { GpsLocationProvider } from '@/infrastructure/location/gps_location_provider';
 
 type ScreenName = 'home' | 'lines' | 'stations' | 'trip';
 
@@ -45,9 +45,12 @@ function TripFlow() {
   const [search, setSearch] = useState('');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [tripState, setTripState] = useState<TripSimulatorState | null>(null);
-  const [scenario, setScenario] = useState<SimulationScenario>('movement');
-  const simulatorRef = useRef<TripSimulator | null>(null);
+  const [tripState, setTripState] = useState<TripTrackingState | null>(null);
+  const [gpsTracking, setGpsTracking] = useState(false);
+  const [gpsStarting, setGpsStarting] = useState(false);
+  const [locationError, setLocationError] = useState<string | null>(null);
+  const locationProviderRef = useRef<LocationProvider | null>(null);
+  const stationLocatorRef = useRef<StationLocatorService | null>(null);
 
   useEffect(() => {
     let mounted = true;
@@ -72,6 +75,10 @@ function TripFlow() {
       mounted = false;
     };
   }, [cityName, db]);
+
+  useEffect(() => () => {
+    void locationProviderRef.current?.stopTracking();
+  }, []);
 
   function toggleTheme() {
     const nextMode = themeMode === 'dark' ? 'light' : 'dark';
@@ -123,45 +130,101 @@ function TripFlow() {
   }
 
   function chooseDestination(station: LineStation) {
+    void stopActiveProvider();
     setDestination(station);
     setTripState(null);
+    setLocationError(null);
     const orderedStations = stations
       .filter((item) => item.sequenceOrder <= station.sequenceOrder)
       .sort((a, b) => a.sequenceOrder - b.sequenceOrder);
-    simulatorRef.current = new TripSimulator(orderedStations, station.stationId);
+    locationProviderRef.current = null;
+    stationLocatorRef.current = new StationLocatorService(orderedStations, station.stationId);
     setScreen('trip');
   }
 
-  function startSimulation() {
-    if (!simulatorRef.current || !destination) return;
-    setTripState(simulatorRef.current.next(scenario));
+  function receivePosition(position: LocationPosition) {
+    const locator = stationLocatorRef.current;
+    if (!locator) return;
+    const nextState = locator.locate(position, LOCATION_MODE);
+    setTripState(nextState);
+    if (nextState.destinationReached) {
+      void stopActiveProvider();
+    }
   }
 
-  function resetSimulation() {
-    simulatorRef.current?.reset();
+  async function startGpsTracking() {
+    if (locationProviderRef.current instanceof GpsLocationProvider) return;
+    const provider = new GpsLocationProvider();
+    locationProviderRef.current = provider;
+    setGpsStarting(true);
+    setLocationError(null);
+    try {
+      await provider.startTracking(
+        (position) => {
+          if (locationProviderRef.current !== provider) return;
+          receivePosition(position);
+          setGpsTracking(true);
+        },
+        (trackingError) => {
+          if (locationProviderRef.current !== provider) return;
+          setLocationError(trackingError.message);
+        },
+      );
+      if (locationProviderRef.current === provider) setGpsTracking(true);
+    } catch (trackingError) {
+      if (locationProviderRef.current === provider) locationProviderRef.current = null;
+      await provider.stopTracking();
+      setGpsTracking(false);
+      setLocationError(
+        trackingError instanceof Error
+          ? trackingError.message
+          : 'Não foi possível iniciar o GPS.',
+      );
+    } finally {
+      setGpsStarting(false);
+    }
+  }
+
+  async function stopActiveProvider() {
+    const provider = locationProviderRef.current;
+    locationProviderRef.current = null;
+    if (provider) await provider.stopTracking();
+    setGpsTracking(false);
+    setGpsStarting(false);
+  }
+
+  async function resetTripTracking() {
+    await stopActiveProvider();
+    stationLocatorRef.current?.reset();
     setTripState(null);
+    setLocationError(null);
   }
 
-  function goHome() {
+  async function goHome() {
+    await stopActiveProvider();
     setScreen('home');
     setSelectedLine(null);
     setDestination(null);
     setStations([]);
     setTripState(null);
     setSearch('');
+    setLocationError(null);
   }
 
   function renderHeader(title: string, subtitle: string) {
     return (
       <View style={styles.header}>
         <View style={styles.headerTopRow}>
-          <ThemeToggle themeMode={themeMode} onToggle={toggleTheme} />
-          <Pressable accessibilityRole="button" onPress={goHome} style={styles.backButton} hitSlop={8}>
-            <Text style={styles.backText}>início</Text>
+          <Pressable accessibilityRole="button" onPress={() => void goHome()} style={styles.backButton} hitSlop={8}>
+            <Text style={[styles.backText, { color: colors.ink }]}>início</Text>
           </Pressable>
         </View>
-        <Text style={styles.eyebrow}>{subtitle}</Text>
-        <Text style={styles.headerTitle}>{title}</Text>
+        <Text style={[styles.eyebrow, { color: themeMode === 'dark' ? colors.accent : '#000000' }]}>
+          {subtitle}
+        </Text>
+        <Text style={[styles.headerTitle, { color: themeMode === 'dark' ? colors.ink : '#000000' }]}>
+          {title}
+        </Text>
       </View>
     );
   }
@@ -175,13 +238,12 @@ function TripFlow() {
       >
         <View style={styles.topBar}>
           <View style={styles.brandRow}>
-            <View style={[styles.brandMark, { backgroundColor: colors.accent }]}>
-              <Text style={[styles.brandMarkText, { color: colors.mode === 'dark' ? '#07120F' : '#FFFFFF' }]}>T</Text>
-            </View>
-            <View>
-              <Text style={[styles.brandName, { color: colors.ink }]}>TRILOU</Text>
-              <Text style={[styles.brandCaption, { color: colors.muted }]}>urban mobility</Text>
-            </View>
+            <Image
+              accessibilityLabel="Logotipo Trilou"
+              source={require('../../Trilou-logo.jpeg')}
+              resizeMode="contain"
+              style={styles.brandLogo}
+            />
           </View>
           <ThemeToggle themeMode={themeMode} onToggle={toggleTheme} />
         </View>
@@ -200,6 +262,7 @@ function TripFlow() {
                 <Text style={[styles.primaryButtonText, { color: colors.mode === 'dark' ? '#07120F' : '#FFFFFF' }]}>Iniciar viagem</Text>
               </Pressable>
             </View>
+            {error && <ErrorCard message={error} />}
 
             <View style={styles.quickRow}>
               <View style={[styles.quickCard, { backgroundColor: colors.surface }]}>
@@ -292,7 +355,6 @@ function TripFlow() {
         {screen === 'trip' && selectedLine && destination && (
           <View style={styles.page}>
             {renderHeader('Acompanhamento', selectedLine.name)}
-
             <View style={[styles.tripCard, { backgroundColor: colors.darkCard }]}>
               <View style={styles.tripCardTop}>
                 <View>
@@ -304,8 +366,78 @@ function TripFlow() {
               <Text style={[styles.tripMeta, { color: colors.darkCardMuted }]}>
                 {tripState
                   ? `Localização ${locationLabel(tripState.locationState)} · Confiança ${tripState.confidence}%`
-                  : 'Toque em avançar para simular o deslocamento.'}
+                  : 'Inicie o GPS para acompanhar sua posição real.'}
               </Text>
+            </View>
+
+            <View style={[styles.routeCard, { backgroundColor: colors.surface }]}>
+              <Text style={[styles.sectionTitle, { color: colors.ink }]}>Trajeto da linha</Text>
+              <Text style={[styles.debugText, { color: colors.muted }]}>
+                {tripState?.currentStationId !== null && tripState?.currentStationId !== undefined
+                  ? `Você está em ${stationName(stations, tripState.currentStationId)}`
+                  : 'Inicie o GPS para destacar sua estação atual.'}
+              </Text>
+              <View style={styles.routeStationList}>
+                <View
+                  style={[
+                    styles.routeTrack,
+                    { backgroundColor: selectedLine.color },
+                  ]}
+                />
+                {stations
+                  .filter((station) => station.sequenceOrder <= destination.sequenceOrder)
+                  .map((station) => {
+                    const isCurrent = tripState?.currentStationId === station.stationId;
+                    const isDestination = station.stationId === destination.stationId;
+
+                    return (
+                      <View key={station.stationId} style={styles.routeStationRow}>
+                        <View style={styles.routeNodeColumn}>
+                          <View
+                            style={[
+                              styles.routeNode,
+                              {
+                                backgroundColor: colors.surface,
+                                borderColor: selectedLine.color,
+                              },
+                              isDestination && {
+                                backgroundColor: colors.warning,
+                                borderColor: colors.warning,
+                              },
+                              isCurrent && {
+                                backgroundColor: colors.accent,
+                                borderColor: colors.accent,
+                              },
+                            ]}
+                          >
+                            {isCurrent && <View style={styles.routeNodeCenter} />}
+                          </View>
+                        </View>
+                        <View style={styles.routeStationDetails}>
+                          <Text
+                            style={[
+                              styles.routeStationName,
+                              { color: colors.ink },
+                              (isCurrent || isDestination) && styles.routeStationNameEmphasis,
+                            ]}
+                          >
+                            {station.stationName}
+                          </Text>
+                          {isCurrent && (
+                            <Text style={[styles.routeStationStatus, { color: colors.accent }]}>
+                              {isDestination ? 'VOCÊ ESTÁ AQUI · DESTINO' : 'VOCÊ ESTÁ AQUI'}
+                            </Text>
+                          )}
+                          {!isCurrent && isDestination && (
+                            <Text style={[styles.routeStationStatus, { color: colors.warningInk }]}>
+                              DESTINO
+                            </Text>
+                          )}
+                        </View>
+                      </View>
+                    );
+                  })}
+              </View>
             </View>
 
             {tripState && (
@@ -330,7 +462,7 @@ function TripFlow() {
               </View>
             )}
 
-            {tripState?.alertSent && (
+            {tripState && (tripState.alertSent || tripState.destinationReached) && (
               <View style={[styles.alertCard, { backgroundColor: colors.warning }]}>
                 <Text style={[styles.alertTitle, { color: colors.warningInk }]}>
                   {tripState.destinationReached ? 'Você chegou ao destino' : 'Prepare-se para desembarcar'}
@@ -341,42 +473,69 @@ function TripFlow() {
               </View>
             )}
 
-            <View style={[styles.simulatorCard, { backgroundColor: colors.surface }]}>
-              <Text style={[styles.sectionTitle, { color: colors.ink }]}>Simulador de viagem</Text>
-              <View style={styles.directionRow}>
-                <Pressable accessibilityRole="button" onPress={() => setScenario('movement')} style={[styles.directionButton, { backgroundColor: scenario === 'movement' ? colors.accentSoft : colors.surface, borderColor: scenario === 'movement' ? colors.accent : colors.border }]}>
-                  <Text style={[styles.directionButtonText, { color: scenario === 'movement' ? colors.accent : colors.muted }]}>Normal</Text>
-                </Pressable>
-                <Pressable accessibilityRole="button" onPress={() => setScenario('weak-gps')} style={[styles.directionButton, { backgroundColor: scenario === 'weak-gps' ? colors.accentSoft : colors.surface, borderColor: scenario === 'weak-gps' ? colors.accent : colors.border }]}>
-                  <Text style={[styles.directionButtonText, { color: scenario === 'weak-gps' ? colors.accent : colors.muted }]}>GPS fraco</Text>
-                </Pressable>
-                <Pressable accessibilityRole="button" onPress={() => setScenario('tunnel')} style={[styles.directionButton, { backgroundColor: scenario === 'tunnel' ? colors.accentSoft : colors.surface, borderColor: scenario === 'tunnel' ? colors.accent : colors.border }]}>
-                  <Text style={[styles.directionButtonText, { color: scenario === 'tunnel' ? colors.accent : colors.muted }]}>Túnel</Text>
-                </Pressable>
-              </View>
+            <View style={[styles.debugCard, { backgroundColor: colors.surface }]}>
+              <Text style={[styles.sectionTitle, { color: colors.ink }]}>Depuração da localização</Text>
+              <Text style={[styles.debugText, { color: colors.muted }]}>
+                Latitude: {tripState ? tripState.position.latitude.toFixed(6) : '—'}
+              </Text>
+              <Text style={[styles.debugText, { color: colors.muted }]}>
+                Longitude: {tripState ? tripState.position.longitude.toFixed(6) : '—'}
+              </Text>
+              <Text style={[styles.debugText, { color: colors.muted }]}>
+                Estação mais próxima: {tripState ? stationName(stations, tripState.nearestStationId) : '—'}
+                {tripState?.distanceToNearestStationMeters !== null &&
+                tripState?.distanceToNearestStationMeters !== undefined
+                  ? ` · ${Math.round(tripState.distanceToNearestStationMeters)} m`
+                  : ''}
+              </Text>
+              <Text style={[styles.debugText, { color: colors.muted }]}>
+                Precisão: {tripState?.position.accuracyMeters !== undefined
+                  ? `±${Math.round(tripState.position.accuracyMeters)} m`
+                  : 'indisponível'}
+              </Text>
+              <Text style={[styles.debugText, { color: colors.muted }]}>
+                Modo: GPS real{gpsTracking ? ' · ativo em primeiro plano' : ' · parado'}
+              </Text>
+            </View>
+
+            <View style={[styles.gpsCard, { backgroundColor: colors.surface }]}>
+              <Text style={[styles.sectionTitle, { color: colors.ink }]}>Acompanhamento por GPS</Text>
+              <Text style={[styles.debugText, { color: colors.muted }]}>
+                O GPS acompanha a viagem enquanto o aplicativo estiver aberto.
+              </Text>
               <View style={styles.actionRow}>
                 <Pressable
                   accessibilityRole="button"
-                  disabled={tripState?.destinationReached}
+                  disabled={gpsStarting || tripState?.destinationReached}
                   style={[
                     styles.primaryButton,
                     styles.actionButton,
-                    { backgroundColor: colors.accent },
-                    tripState?.destinationReached && styles.disabledButton,
+                    { backgroundColor: gpsTracking ? colors.warning : colors.accent },
+                    gpsStarting && styles.disabledButton,
                   ]}
-                  onPress={startSimulation}
+                  onPress={() => {
+                    if (gpsTracking) void stopActiveProvider();
+                    else void startGpsTracking();
+                  }}
                 >
-                  <Text style={[styles.primaryButtonText, { color: colors.mode === 'dark' ? '#07120F' : '#FFFFFF' }]}>
-                    {tripState?.destinationReached ? 'Destino alcançado' : 'Avançar estação'}
+                  <Text style={[styles.primaryButtonText, { color: gpsTracking ? colors.warningInk : colors.mode === 'dark' ? '#07120F' : '#FFFFFF' }]}>
+                    {tripState?.destinationReached
+                      ? 'Destino alcançado'
+                      : gpsStarting
+                        ? 'Iniciando GPS...'
+                        : gpsTracking
+                          ? 'Parar GPS'
+                          : 'Iniciar GPS real'}
                   </Text>
                 </Pressable>
-                <Pressable accessibilityRole="button" style={[styles.secondaryButton, styles.actionButton, { borderColor: colors.accent }]} onPress={resetSimulation}>
+                <Pressable accessibilityRole="button" style={[styles.secondaryButton, styles.actionButton, { borderColor: colors.accent }]} onPress={() => void resetTripTracking()}>
                   <Text style={[styles.secondaryButtonText, { color: colors.accent }]}>Reiniciar</Text>
                 </Pressable>
               </View>
+              {locationError && <ErrorCard message={locationError} />}
             </View>
 
-            <Text style={[styles.disclaimer, { color: colors.muted }]}>Simulação local para validar o algoritmo. GPS real, segundo plano e notificações nativas entram na próxima etapa.</Text>
+            {/* GPS em primeiro plano: para continuar recebendo atualizações com a tela bloqueada ou o app em segundo plano, será necessário implementar o serviço nativo de localização em uma etapa posterior. */}
           </View>
         )}
       </ScrollView>
@@ -443,12 +602,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 22,
   },
   brandRow: { flexDirection: 'row', alignItems: 'center' },
-  brandMark: {
-    width: 46, height: 46, borderRadius: 15, alignItems: 'center', justifyContent: 'center', marginRight: 12,
-  },
-  brandMarkText: { fontSize: 24, fontWeight: '900' },
-  brandName: { fontSize: 21, fontWeight: '900', letterSpacing: 1.5 },
-  brandCaption: { fontSize: 11, textTransform: 'uppercase', letterSpacing: 1.4 },
+  brandLogo: { width: 76, height: 76, borderRadius: 16 },
   themeToggle: {
     minHeight: 40, justifyContent: 'center', paddingHorizontal: 14, borderRadius: 13, borderWidth: 1,
   },
@@ -527,6 +681,17 @@ const styles = StyleSheet.create({
   cardLabel: { fontSize: 11, fontWeight: '800', letterSpacing: 1.4 },
   tripDestination: { marginTop: 8, fontSize: 30, fontWeight: '900', letterSpacing: -1 },
   tripMeta: { marginTop: 18, fontSize: 13 },
+  routeCard: { marginTop: 14, borderRadius: 22, padding: 18 },
+  routeStationList: { position: 'relative', marginTop: 14 },
+  routeTrack: { position: 'absolute', left: 10, top: 12, bottom: 12, width: 3, borderRadius: 2, opacity: 0.45 },
+  routeStationRow: { minHeight: 46, flexDirection: 'row', alignItems: 'center' },
+  routeNodeColumn: { width: 24, alignItems: 'center', justifyContent: 'center' },
+  routeNode: { width: 18, height: 18, borderRadius: 9, borderWidth: 3, alignItems: 'center', justifyContent: 'center' },
+  routeNodeCenter: { width: 7, height: 7, borderRadius: 4, backgroundColor: '#07120F' },
+  routeStationDetails: { flex: 1, minHeight: 46, justifyContent: 'center', paddingLeft: 12, paddingVertical: 6 },
+  routeStationName: { fontSize: 14, fontWeight: '600' },
+  routeStationNameEmphasis: { fontWeight: '900' },
+  routeStationStatus: { marginTop: 2, fontSize: 9, fontWeight: '900', letterSpacing: 0.8 },
 
   statusGrid: { marginTop: 14, gap: 10 },
   statusCard: { borderRadius: 20, padding: 16 },
@@ -540,7 +705,9 @@ const styles = StyleSheet.create({
   alertTitle: { fontSize: 17, fontWeight: '900' },
   alertText: { marginTop: 6, fontSize: 14 },
 
-  simulatorCard: { marginTop: 18, borderRadius: 22, padding: 18 },
+  debugCard: { marginTop: 14, borderRadius: 20, padding: 16 },
+  debugText: { marginTop: 5, fontSize: 12, lineHeight: 18 },
+  gpsCard: { marginTop: 18, borderRadius: 22, padding: 18 },
   sectionTitle: { fontSize: 16, fontWeight: '800', marginBottom: 4 },
   actionRow: { marginTop: 16, flexDirection: 'row', gap: 10 },
   actionButton: { flex: 1, marginTop: 0 },
@@ -549,7 +716,6 @@ const styles = StyleSheet.create({
   },
   secondaryButtonText: { fontSize: 16, fontWeight: '800' },
 
-  disclaimer: { marginTop: 18, fontSize: 13, lineHeight: 20 },
   loadingCard: { borderRadius: 18, padding: 22 },
   loadingText: { fontSize: 14 },
   errorCard: { marginTop: 14, borderRadius: 16, padding: 16 },

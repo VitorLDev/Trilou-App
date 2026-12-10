@@ -1,5 +1,7 @@
 export type TransportType = 'metro' | 'vlt';
 export type LocationState = 'confirmed' | 'estimated' | 'undefined';
+export type LocationMode = 'simulation' | 'gps';
+export type SimulationScenario = 'movement' | 'weak-gps' | 'tunnel';
 export type TravelDirection = '0' | '1';
 
 export interface City {

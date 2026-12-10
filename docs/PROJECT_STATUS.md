@@ -10,7 +10,7 @@ O TRILOU é um aplicativo Android de acompanhamento de viagens metroferroviária
 
 ### Status atual
 
-**Protótipo navegável com simulação local.**
+**Protótipo navegável com acompanhamento GPS em primeiro plano.**
 
 Já existe:
 
@@ -20,12 +20,15 @@ Já existe:
 - banco SQLite local;
 - dados iniciais de linhas e estações;
 - fluxo de seleção de linha e destino;
-- simulador de viagem;
+- acompanhamento GPS em primeiro plano com permissão do usuário;
+- GPS real como único modo exposto na interface;
+- diagrama vertical da linha com destaque para estação atual e destino;
+- diagnóstico de coordenadas, precisão e distância até a estação mais próxima;
 - estrutura inicial de StationMatcher.
 
 Ainda não existe:
 
-- GPS real integrado;
+- rastreamento GPS em segundo plano;
 - serviço Android em primeiro plano;
 - notificação nativa de desembarque;
 - histórico persistido de viagens;
@@ -130,7 +133,7 @@ src/
 - busca de estação;
 - seleção de destino;
 - tela de acompanhamento;
-- alerta visual de desembarque no simulador.
+- alerta visual de desembarque.
 
 ### Dados locais
 
@@ -140,17 +143,14 @@ src/
 - associação linha/estação/sentido;
 - tabelas SQLite para cidades, linhas, estações, viagens, horários, calendários e versões de dados.
 
-### Simulação
+### GPS
 
-- avanço entre estações;
-- cenário normal;
-- cenário GPS fraco;
-- cenário túnel;
-- atualização de estação atual;
-- atualização de próxima estação;
-- cálculo de estações restantes;
-- cálculo de confiança;
-- alerta único de desembarque.
+- localização em primeiro plano com permissão do usuário;
+- identificação de estação, próxima estação e destino;
+- cálculo de estações restantes e confiança;
+- alerta visual de desembarque.
+
+O seletor de simulação foi removido da interface. O código do simulador permanece no projeto, mas não é usado no fluxo disponível ao passageiro.
 
 ## 7. Pendências de produto
 
@@ -166,9 +166,9 @@ src/
 
 ## 8. Pendências técnicas
 
-- [ ] integrar GPS real;
-- [ ] integrar permissões;
-- [ ] integrar serviço de localização em primeiro plano;
+- [x] integrar GPS real em primeiro plano;
+- [x] integrar permissões de localização em primeiro plano;
+- [ ] integrar serviço de localização em segundo plano;
 - [ ] integrar notificações nativas;
 - [ ] implementar recuperação de viagem ativa;
 - [ ] implementar histórico local;
@@ -258,21 +258,18 @@ O StationMatcher deve combinar:
 
 ## 11. GPS real
 
-### Etapa a executar
+### Situação atual
 
-1. instalar `expo-location` com versão compatível;
-2. solicitar permissão em primeiro plano;
-3. explicar a finalidade da localização;
-4. obter coordenadas;
-5. obter precisão;
-6. obter timestamp;
-7. descartar leituras inconsistentes;
-8. integrar ao StationMatcher;
-9. tratar permissão negada;
-10. tratar GPS desativado;
-11. tratar perda e recuperação de sinal;
-12. persistir estado da viagem ativa;
-13. recuperar viagem após reabrir o app.
+- `expo-location` instalado na versão compatível com o Expo SDK 58;
+- GPS real como modo disponível na interface;
+- permissão em primeiro plano e explicação de uso configuradas;
+- coordenadas, precisão e timestamp alimentam o `StationMatcher`;
+- atualizações contínuas enquanto o app permanece em primeiro plano;
+- tela de diagnóstico mostra posição e distância até a estação mais próxima;
+- estados de permissão negada e falha do provedor são exibidos ao usuário;
+- cálculo geográfico reutiliza o Haversine já existente; não é necessário adicionar `geolib`.
+
+O GPS não continua atualizando quando o app vai para segundo plano ou a tela é bloqueada. Para isso, ainda são necessários o serviço nativo de localização, permissões de background, notificações persistentes e validação em development build/aparelho físico.
 
 ## 12. Serviço Android
 
@@ -489,6 +486,20 @@ Use esta seção para registrar decisões importantes.
 - simulador local mantido para validação inicial;
 - GPS real considerado próxima prioridade técnica.
 
+### 08/12/2026
+
+- GPS real integrado em primeiro plano, mantendo o simulador;
+- modo de acompanhamento selecionável e diagnóstico de posição;
+- segundo plano e notificações nativas permanecem pendentes.
+
+### 09/12/2026
+
+- sequências dos sentidos 0 e 1 corrigidas para as linhas Sul e Nordeste;
+- estações e coordenadas atualizadas usando a fonte geográfica municipal;
+- interface limitada ao GPS real, sem opção de simulação;
+- botão de início corrigido para contraste no tema escuro e tema duplicado removido.
+- mapa e dependência nativa removidos temporariamente para isolar o erro de inicialização.
+
 ### 16/11/2026
 
 - projeto Expo inicial criado;
@@ -514,7 +525,7 @@ Use esta seção para registrar decisões importantes.
 
 ## 22. Próxima ação
 
-A próxima ação recomendada é iniciar a **Fase 5 — GPS real**, começando pela instalação e configuração do Expo Location, sem substituir o simulador existente.
+A próxima ação recomendada é implementar o serviço de localização em segundo plano e as notificações persistentes, e então validar em development build e aparelho Android físico.
 
 ### Objetivo da próxima etapa
 
