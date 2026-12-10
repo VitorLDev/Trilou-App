@@ -16,9 +16,17 @@
       [
         "expo-location",
         {
+          "locationAlwaysAndWhenInUsePermission": "O Trilou usa sua localização em segundo plano para avisar quando você estiver perto do destino.",
           "locationWhenInUsePermission": "O Trilou usa sua localização durante a viagem para identificar estações e avisar sobre o destino.",
-          "isIosBackgroundLocationEnabled": false,
-          "isAndroidBackgroundLocationEnabled": false
+          "isIosBackgroundLocationEnabled": true,
+          "isAndroidBackgroundLocationEnabled": true,
+          "isAndroidForegroundServiceEnabled": true
+        }
+      ],
+      [
+        "expo-notifications",
+        {
+          "enableRemoteNotifications": false
         }
       ],
       "expo-status-bar"

@@ -1,8 +1,10 @@
 import { StatusBar } from 'expo-status-bar';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Alert,
   Image,
   Pressable,
+  Platform,
   ScrollView,
   StyleSheet,
   Text,
@@ -24,6 +26,17 @@ import { LOCATION_MODE } from '@/application/location/location_config';
 import type { LocationPosition, LocationProvider } from '@/application/location/location_provider';
 import { StationLocatorService, type TripTrackingState } from '@/application/station_locator_service';
 import { GpsLocationProvider } from '@/infrastructure/location/gps_location_provider';
+import {
+  hasBackgroundLocationPermission,
+  startBackgroundTripTracking,
+  stopBackgroundTripTracking,
+} from '@/infrastructure/location/background_trip_tracking';
+import {
+  beginTripNotificationSession,
+  endTripNotificationSession,
+  notifyTripProgress,
+  requestTripNotificationPermission,
+} from '@/infrastructure/notifications/trip_notifications';
 
 type ScreenName = 'home' | 'lines' | 'stations' | 'trip';
 
@@ -48,9 +61,11 @@ function TripFlow() {
   const [tripState, setTripState] = useState<TripTrackingState | null>(null);
   const [gpsTracking, setGpsTracking] = useState(false);
   const [gpsStarting, setGpsStarting] = useState(false);
+  const [debugExpanded, setDebugExpanded] = useState(false);
   const [locationError, setLocationError] = useState<string | null>(null);
   const locationProviderRef = useRef<LocationProvider | null>(null);
   const stationLocatorRef = useRef<StationLocatorService | null>(null);
+  const destinationReachedRef = useRef(false);
 
   useEffect(() => {
     let mounted = true;
@@ -133,6 +148,8 @@ function TripFlow() {
     void stopActiveProvider();
     setDestination(station);
     setTripState(null);
+    destinationReachedRef.current = false;
+    setDebugExpanded(false);
     setLocationError(null);
     const orderedStations = stations
       .filter((item) => item.sequenceOrder <= station.sequenceOrder)
@@ -142,14 +159,45 @@ function TripFlow() {
     setScreen('trip');
   }
 
-  function receivePosition(position: LocationPosition) {
+  async function receivePosition(position: LocationPosition) {
     const locator = stationLocatorRef.current;
-    if (!locator) return;
+    if (!locator || !destination) return;
     const nextState = locator.locate(position, LOCATION_MODE);
+    destinationReachedRef.current = nextState.destinationReached;
     setTripState(nextState);
-    if (nextState.destinationReached) {
-      void stopActiveProvider();
+    try {
+      await notifyTripProgress(nextState, destination.stationId, destination.stationName);
+    } catch (notificationError) {
+      setLocationError(
+        notificationError instanceof Error
+          ? `Não foi possível exibir o alerta: ${notificationError.message}`
+          : 'Não foi possível exibir o alerta da viagem.',
+      );
     }
+    if (nextState.destinationReached) {
+      await stopActiveProvider();
+    }
+  }
+
+  function confirmBackgroundTracking(): Promise<boolean> {
+    return new Promise((resolve) => {
+      let answered = false;
+      const answer = (value: boolean) => {
+        if (answered) return;
+        answered = true;
+        resolve(value);
+      };
+
+      Alert.alert(
+        'Alertas com o app minimizado',
+        'Para avisar quando você estiver perto do destino mesmo usando outro aplicativo, o Trilou precisa de localização em segundo plano. Você também pode continuar usando apenas os avisos com o app aberto.',
+        [
+          { text: 'Agora não', style: 'cancel', onPress: () => answer(false) },
+          { text: 'Continuar', onPress: () => answer(true) },
+        ],
+        { cancelable: true, onDismiss: () => answer(false) },
+      );
+    });
   }
 
   async function startGpsTracking() {
@@ -158,11 +206,40 @@ function TripFlow() {
     locationProviderRef.current = provider;
     setGpsStarting(true);
     setLocationError(null);
+    const startupWarnings: string[] = [];
+    let notificationSessionReady = false;
+    let notificationsAllowed = false;
+    let enableBackgroundTracking = false;
+
+    if (Platform.OS !== 'web' && destination) {
+      try {
+        enableBackgroundTracking =
+          (await hasBackgroundLocationPermission()) || (await confirmBackgroundTracking());
+        const tripStations = stations
+          .filter((station) => station.sequenceOrder <= destination.sequenceOrder)
+          .sort((a, b) => a.sequenceOrder - b.sequenceOrder);
+        await beginTripNotificationSession(tripStations, destination.stationId);
+        notificationSessionReady = true;
+        notificationsAllowed = await requestTripNotificationPermission();
+        if (!notificationsAllowed) {
+          startupWarnings.push(
+            'As notificações estão desativadas. Os avisos aparecerão apenas dentro do app enquanto ele estiver aberto.',
+          );
+        }
+      } catch (setupError) {
+        startupWarnings.push(
+          setupError instanceof Error
+            ? `Não foi possível preparar as notificações: ${setupError.message}`
+            : 'Não foi possível preparar as notificações da viagem.',
+        );
+      }
+    }
+
     try {
       await provider.startTracking(
         (position) => {
           if (locationProviderRef.current !== provider) return;
-          receivePosition(position);
+          void receivePosition(position);
           setGpsTracking(true);
         },
         (trackingError) => {
@@ -170,7 +247,32 @@ function TripFlow() {
           setLocationError(trackingError.message);
         },
       );
-      if (locationProviderRef.current === provider) setGpsTracking(true);
+      if (locationProviderRef.current === provider) {
+        setGpsTracking(true);
+        if (
+          Platform.OS !== 'web' &&
+          enableBackgroundTracking &&
+          notificationSessionReady &&
+          notificationsAllowed &&
+          !destinationReachedRef.current
+        ) {
+          try {
+            const result = await startBackgroundTripTracking();
+            if (!result.started && result.message) startupWarnings.push(result.message);
+          } catch (backgroundError) {
+            startupWarnings.push(
+              backgroundError instanceof Error
+                ? `Não foi possível iniciar o acompanhamento em segundo plano: ${backgroundError.message}`
+                : 'Não foi possível iniciar o acompanhamento em segundo plano.',
+            );
+          }
+        } else if (Platform.OS !== 'web' && !enableBackgroundTracking) {
+          startupWarnings.push(
+            'O acompanhamento em segundo plano não foi ativado. Os alertas funcionarão somente com o app aberto.',
+          );
+        }
+        if (startupWarnings.length > 0) setLocationError(startupWarnings.join(' '));
+      }
     } catch (trackingError) {
       if (locationProviderRef.current === provider) locationProviderRef.current = null;
       await provider.stopTracking();
@@ -189,6 +291,16 @@ function TripFlow() {
     const provider = locationProviderRef.current;
     locationProviderRef.current = null;
     if (provider) await provider.stopTracking();
+    try {
+      await stopBackgroundTripTracking();
+      await endTripNotificationSession();
+    } catch (stopError) {
+      setLocationError(
+        stopError instanceof Error
+          ? `Não foi possível encerrar o acompanhamento em segundo plano: ${stopError.message}`
+          : 'Não foi possível encerrar o acompanhamento em segundo plano.',
+      );
+    }
     setGpsTracking(false);
     setGpsStarting(false);
   }
@@ -196,6 +308,7 @@ function TripFlow() {
   async function resetTripTracking() {
     await stopActiveProvider();
     stationLocatorRef.current?.reset();
+    destinationReachedRef.current = false;
     setTripState(null);
     setLocationError(null);
   }
@@ -205,6 +318,7 @@ function TripFlow() {
     setScreen('home');
     setSelectedLine(null);
     setDestination(null);
+    destinationReachedRef.current = false;
     setStations([]);
     setTripState(null);
     setSearch('');
@@ -473,36 +587,7 @@ function TripFlow() {
               </View>
             )}
 
-            <View style={[styles.debugCard, { backgroundColor: colors.surface }]}>
-              <Text style={[styles.sectionTitle, { color: colors.ink }]}>Depuração da localização</Text>
-              <Text style={[styles.debugText, { color: colors.muted }]}>
-                Latitude: {tripState ? tripState.position.latitude.toFixed(6) : '—'}
-              </Text>
-              <Text style={[styles.debugText, { color: colors.muted }]}>
-                Longitude: {tripState ? tripState.position.longitude.toFixed(6) : '—'}
-              </Text>
-              <Text style={[styles.debugText, { color: colors.muted }]}>
-                Estação mais próxima: {tripState ? stationName(stations, tripState.nearestStationId) : '—'}
-                {tripState?.distanceToNearestStationMeters !== null &&
-                tripState?.distanceToNearestStationMeters !== undefined
-                  ? ` · ${Math.round(tripState.distanceToNearestStationMeters)} m`
-                  : ''}
-              </Text>
-              <Text style={[styles.debugText, { color: colors.muted }]}>
-                Precisão: {tripState?.position.accuracyMeters !== undefined
-                  ? `±${Math.round(tripState.position.accuracyMeters)} m`
-                  : 'indisponível'}
-              </Text>
-              <Text style={[styles.debugText, { color: colors.muted }]}>
-                Modo: GPS real{gpsTracking ? ' · ativo em primeiro plano' : ' · parado'}
-              </Text>
-            </View>
-
             <View style={[styles.gpsCard, { backgroundColor: colors.surface }]}>
-              <Text style={[styles.sectionTitle, { color: colors.ink }]}>Acompanhamento por GPS</Text>
-              <Text style={[styles.debugText, { color: colors.muted }]}>
-                O GPS acompanha a viagem enquanto o aplicativo estiver aberto.
-              </Text>
               <View style={styles.actionRow}>
                 <Pressable
                   accessibilityRole="button"
@@ -524,8 +609,8 @@ function TripFlow() {
                       : gpsStarting
                         ? 'Iniciando GPS...'
                         : gpsTracking
-                          ? 'Parar GPS'
-                          : 'Iniciar GPS real'}
+                          ? 'Parar'
+                          : 'Iniciar'}
                   </Text>
                 </Pressable>
                 <Pressable accessibilityRole="button" style={[styles.secondaryButton, styles.actionButton, { borderColor: colors.accent }]} onPress={() => void resetTripTracking()}>
@@ -535,7 +620,46 @@ function TripFlow() {
               {locationError && <ErrorCard message={locationError} />}
             </View>
 
-            {/* GPS em primeiro plano: para continuar recebendo atualizações com a tela bloqueada ou o app em segundo plano, será necessário implementar o serviço nativo de localização em uma etapa posterior. */}
+            <View style={[styles.debugCard, { backgroundColor: colors.surface }]}>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityState={{ expanded: debugExpanded }}
+                onPress={() => setDebugExpanded((expanded) => !expanded)}
+                style={styles.debugDisclosure}
+              >
+                <Text style={[styles.sectionTitle, { color: colors.ink }]}>
+                  Informações técnicas de depuração
+                </Text>
+                <Text style={[styles.debugDisclosureIcon, { color: colors.muted }]}>
+                  {debugExpanded ? '−' : '+'}
+                </Text>
+              </Pressable>
+              {debugExpanded && (
+                <View style={styles.debugDetails}>
+                  <Text style={[styles.debugText, { color: colors.muted }]}>
+                    Latitude: {tripState ? tripState.position.latitude.toFixed(6) : '—'}
+                  </Text>
+                  <Text style={[styles.debugText, { color: colors.muted }]}>
+                    Longitude: {tripState ? tripState.position.longitude.toFixed(6) : '—'}
+                  </Text>
+                  <Text style={[styles.debugText, { color: colors.muted }]}>
+                    Estação mais próxima: {tripState ? stationName(stations, tripState.nearestStationId) : '—'}
+                    {tripState?.distanceToNearestStationMeters !== null &&
+                    tripState?.distanceToNearestStationMeters !== undefined
+                      ? ` · ${Math.round(tripState.distanceToNearestStationMeters)} m`
+                      : ''}
+                  </Text>
+                  <Text style={[styles.debugText, { color: colors.muted }]}>
+                    Precisão: {tripState?.position.accuracyMeters !== undefined
+                      ? `±${Math.round(tripState.position.accuracyMeters)} m`
+                      : 'indisponível'}
+                  </Text>
+                  <Text style={[styles.debugText, { color: colors.muted }]}>
+                    Modo: GPS real{gpsTracking ? ' · ativo em primeiro plano' : ' · parado'}
+                  </Text>
+                </View>
+              )}
+            </View>
           </View>
         )}
       </ScrollView>
@@ -705,7 +829,10 @@ const styles = StyleSheet.create({
   alertTitle: { fontSize: 17, fontWeight: '900' },
   alertText: { marginTop: 6, fontSize: 14 },
 
-  debugCard: { marginTop: 14, borderRadius: 20, padding: 16 },
+  debugCard: { marginTop: 18, borderRadius: 20, padding: 16 },
+  debugDisclosure: { minHeight: 28, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  debugDisclosureIcon: { marginLeft: 12, fontSize: 22, fontWeight: '700' },
+  debugDetails: { marginTop: 8 },
   debugText: { marginTop: 5, fontSize: 12, lineHeight: 18 },
   gpsCard: { marginTop: 18, borderRadius: 22, padding: 18 },
   sectionTitle: { fontSize: 16, fontWeight: '800', marginBottom: 4 },
